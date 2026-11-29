@@ -29,6 +29,25 @@ Inbound mmol/L is converted (×18.016); other units, other codes and anything ta
 
 Errors are `OperationOutcome`. Send `X-Purpose-Of-Use: TREAT` (etc.) to have it recorded in the audit trail.
 
+### `$forecast` refusals and traceability
+
+- **Fresh data only.** The latest reading must be at most 15 minutes old and not dated in the future, whether the
+  readings come from the store or the request body; otherwise 422. Historical data cannot be forecast.
+- **Sane intervals only.** A non-finite value, or an interval where lower ≤ median ≤ upper does not hold, returns 500
+  and no forecast.
+- **Inputs recorded.** `Provenance.entity` (role `source`) states how many readings were used and their time window.
+- **References resolve.** Bundle entries use `<GLUCOPULSE_PUBLIC_URL>/fhir/<Type>/<id>` as `fullUrl`.
+
+### Synthetic patients
+
+```bash
+.venv/bin/python -m scripts.synthetic_patients --out <dir>   # timestamp,glucose CSVs ending now + registry.json
+```
+
+With `GLUCOPULSE_SYNTHETIC_REGISTRY=<dir>/registry.json`, the facade labels those patients' resources `HTEST`
+(test data). Only `synth-` ids are accepted. Load the CSVs with `producer/replay_sensor.py --source csv`; they are
+older than the forecast limit after 15 minutes, so generate again before a demo. The registry is read at startup.
+
 ## EHR round trip (`ehr/sync.py`)
 
 ```
@@ -46,10 +65,12 @@ docker compose up -d hapi-fhir           # local stand-in EHR, synthetic data on
     --glucopulse https://localhost:8443 --token <bearer>
 ```
 
+The EHR's latest reading must be recent (see above).
+
 Verified against HAPI FHIR 7.4.0 (request validation on). **Not verified** against Epic/Cerner sandboxes; those need a registered client and SMART backend-services JWT auth, which `ehr/sync.py` does not implement (it takes a pre-issued bearer token).
 
 ## Tests
 
 ```bash
-.venv/bin/pytest tests/healthcare -q     # 51 tests; HAPI ones skip if HAPI is down
+.venv/bin/pytest tests/healthcare -q     # HAPI tests skip if HAPI is down
 ```

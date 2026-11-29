@@ -53,7 +53,9 @@ def ctx(tmp_path):
     audit = AuditLogger(path=str(tmp_path / "audit.jsonl"), pg_dsn=None)
     store = fhir_routes.InMemoryStore({PID: series(), OTHER: series()})
     app = FastAPI()
-    fhir_routes.install(app, audit=audit, forecast_fn=fake_forecast, store=store)
+    # "Now" is just after the 12-reading series most forecast tests send.
+    fhir_routes.install(app, audit=audit, forecast_fn=fake_forecast, store=store,
+                        clock=lambda: series(12)[-1][0] + timedelta(minutes=1))
     return TestClient(app), audit, tmp_path / "audit.jsonl"
 
 
@@ -232,9 +234,12 @@ def test_forecast_from_bundle(ctx):
     assert f["effectiveDateTime"] == fm.iso(series(12)[-1][0] + timedelta(minutes=30))
 
 
-def test_forecast_from_store_when_no_body(ctx):
-    client, *_ = ctx
-    r = client.post(f"/fhir/Patient/{PID}/$forecast", headers=token("system/Observation.read"))
+def test_forecast_from_store_when_no_body(tmp_path):
+    app = FastAPI()
+    fhir_routes.install(app, audit=AuditLogger(path=str(tmp_path / "a.jsonl"), pg_dsn=None),
+                        forecast_fn=fake_forecast, store=fhir_routes.InMemoryStore({PID: series()}),
+                        clock=lambda: series()[-1][0] + timedelta(minutes=1))
+    r = TestClient(app).post(f"/fhir/Patient/{PID}/$forecast", headers=token("system/Observation.read"))
     assert r.status_code == 200
 
 

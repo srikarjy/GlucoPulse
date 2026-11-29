@@ -14,8 +14,9 @@ credentials on clinical data (minimum necessary, 164.502(b)).
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
-from typing import Optional
+from typing import Callable, Optional
 
 import psycopg2
 
@@ -23,10 +24,13 @@ from .deid import pseudonymize
 
 Readings = list[tuple[datetime, float]]
 
+REFRESH_SECONDS = 30.0  # at most one patient-list query per interval, however many unknown ids arrive
+
 
 class PostgresReadingStore:
-    def __init__(self, dsn: dict):
+    def __init__(self, dsn: dict, monotonic: Callable[[], float] = time.monotonic):
         self._dsn = dsn
+        self._monotonic = monotonic
         self._map: dict[str, str] = {}
         self._refresh()
 
@@ -47,8 +51,11 @@ class PostgresReadingStore:
         with self._conn() as c, c.cursor() as cur:
             cur.execute("SELECT DISTINCT patient_id FROM cgm_readings")
             self._map = {pseudonymize(r[0]): r[0] for r in cur.fetchall()}
+        self._refreshed = self._monotonic()
 
     def has_patient(self, pseudonym: str) -> bool:
+        if pseudonym not in self._map and self._monotonic() - self._refreshed >= REFRESH_SECONDS:
+            self._refresh()
         return pseudonym in self._map
 
     def readings(self, pseudonym: str, start: Optional[datetime], end: Optional[datetime],

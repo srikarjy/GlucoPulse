@@ -19,6 +19,7 @@ serving image (no DB) still works: it just can't answer Observation searches.
 
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,7 @@ GRID_TOLERANCE = timedelta(seconds=90)
 MIN_HISTORY, MAX_HISTORY = 6, 24
 MAX_BUNDLE_ENTRIES = 288  # 24h of 5-min readings
 CGM_MIN, CGM_MAX = 40.0, 400.0  # Dexcom G6 reporting range; same bound as the DLQ policy
+STALE_AFTER = timedelta(minutes=15)  # same limit as serving/api.py's /predict
 
 Readings = list[tuple[datetime, float]]
 # Returns {30: (pred, lo, hi), 60: (pred, lo, hi)}
@@ -100,20 +102,18 @@ def _resp(content: dict, status: int = 200) -> JSONResponse:
     return JSONResponse(content, status_code=status, media_type=fm.FHIR_JSON)
 
 
-def _public_url() -> str:
-    return os.getenv("GLUCOPULSE_PUBLIC_URL", "http://localhost:8000").rstrip("/")
-
-
 def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
             store: Optional[ReadingStore] = None, model_version: str = "v1",
-            notes: Optional[NoteStore] = None) -> None:
+            notes: Optional[NoteStore] = None, synthetic: frozenset[str] = frozenset(),
+            clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
     """Mount the FHIR facade on `app`.
 
     `model_version` should be derived from whatever artifact `forecast_fn`
     actually loaded (the caller knows; this module deliberately doesn't
     import torch/onnx to find out itself) -- it ends up on every forecast's
     Device resource so a bad prediction can be traced to the model that made
-    it."""
+    it. Resources about a pseudonym in `synthetic` are labelled test data.
+    `clock` exists for tests; deployments use the default."""
 
     @app.exception_handler(FhirError)
     async def _fhir_error(_: Request, exc: FhirError):
@@ -131,6 +131,9 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
         return resp
 
     router = APIRouter(prefix="/fhir", tags=["FHIR R4"])
+
+    def _marked(pid: str, resources: list[dict]) -> list[dict]:
+        return [fm.mark_test_data(r) for r in resources] if pid in synthetic else resources
 
     def _log(request: Request, who: Optional[Principal], action: str, rtype: str,
              patient: Optional[str], outcome: str, status: int,
@@ -180,11 +183,11 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
 
     @router.get("/metadata")
     def metadata():
-        return _resp(fm.capability_statement(_public_url() + "/fhir", auth_enabled()))
+        return _resp(fm.capability_statement(fm.public_url() + "/fhir", auth_enabled()))
 
     @router.get("/.well-known/smart-configuration")
     def smart_config():
-        issuer = os.getenv("GLUCOPULSE_ISSUER", _public_url())
+        issuer = os.getenv("GLUCOPULSE_ISSUER", fm.public_url())
         return _resp(fm.smart_configuration(
             issuer, os.getenv("GLUCOPULSE_JWKS_URL") or None,
             os.getenv("GLUCOPULSE_AUTH_ENDPOINT") or None,
@@ -198,7 +201,7 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
                      x_purpose_of_use: Optional[str] = Header(default=None)):
         _patient_or_404(request, who, "Patient", "read", pid, x_purpose_of_use)
         _log(request, who, "read", "Patient", pid, "success", 200, x_purpose_of_use)
-        return _resp(fm.patient_resource(pid))
+        return _resp(_marked(pid, [fm.patient_resource(pid)])[0])
 
     # ---- Observation search ---------------------------------------------
 
@@ -235,8 +238,8 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
             links.append({"relation": "next",
                           "url": str(request.url.include_query_params(_page=page + 1))})
         _log(request, who, "search", "Observation", pid, "success", 200, x_purpose_of_use)
-        return _resp(fm.bundle([fm.observation_from_reading(pid, t, v) for t, v in rows],
-                               "searchset", total=total, links=links))
+        found = _marked(pid, [fm.observation_from_reading(pid, t, v) for t, v in rows])
+        return _resp(fm.bundle(found, "searchset", total=total, links=links))
 
     # ---- DocumentReference (clinical notes) -------------------------------
 
@@ -254,8 +257,9 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
             raise FhirError(501, "not-supported", "No note store configured on this deployment.")
         rows = notes.notes(pid)[:count]
         _log(request, who, "search", "DocumentReference", pid, "success", 200, x_purpose_of_use)
-        return _resp(fm.bundle([fm.document_reference_from_note(pid, ts, note_id, text)
-                               for note_id, ts, text in rows], "searchset", total=len(rows)))
+        found = _marked(pid, [fm.document_reference_from_note(pid, ts, note_id, text)
+                              for note_id, ts, text in rows])
+        return _resp(fm.bundle(found, "searchset", total=len(rows)))
 
     # ---- $forecast -------------------------------------------------------
 
@@ -300,16 +304,30 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
                 f"Need >= {MIN_HISTORY} consecutive 5-minute readings ending at the latest "
                 f"reading; found {len(run)}. Gaps break the contiguous run."))
 
-        preds = forecast_fn(run)
-        issued = datetime.now(timezone.utc)
+        issued = clock()
         last_t = run[-1][0]
+        age = issued - last_t
+        if not -GRID_TOLERANCE <= age <= STALE_AFTER:
+            _log(request, who, "execute", "Observation", pid, "error", 422, x_purpose_of_use)
+            problem = (f"is {age} old (limit {STALE_AFTER})" if age > STALE_AFTER
+                       else f"is dated {-age} in the future")
+            raise FhirError(422, "business-rule",
+                            f"Latest reading {problem}; refusing to forecast from it.")
+
+        preds = forecast_fn(run)
+        for horizon, (median, lower, upper) in preds.items():
+            if not (all(map(math.isfinite, (median, lower, upper))) and lower <= median <= upper):
+                _log(request, who, "execute", "Observation", pid, "error", 500, x_purpose_of_use)
+                raise FhirError(500, "exception", (
+                    f"Model produced an invalid prediction interval at T+{horizon}; "
+                    "refusing to return an unsafe forecast."))
         device = fm.device_resource(model_version)
         obs = [fm.forecast_observation(pid, issued, last_t + timedelta(minutes=h), h,
                                        p, lo, hi, device["id"])
                for h, (p, lo, hi) in sorted(preds.items())]
-        prov = fm.provenance_resource(obs, device["id"], issued)
+        prov = fm.provenance_resource(obs, device["id"], issued, inputs=run)
         _log(request, who, "execute", "Observation", pid, "success", 200, x_purpose_of_use)
-        return _resp(fm.bundle(obs + [device, prov]))
+        return _resp(fm.bundle(_marked(pid, obs + [device, prov])))
 
     # ---- AuditEvent (accounting of disclosures, 45 CFR 164.528 support) ---
 
