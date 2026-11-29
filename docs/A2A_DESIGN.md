@@ -1,6 +1,7 @@
 # GlucoPulse as an A2A agent: API and security design
 
-Status: **Decided 2026-11-28 and 2026-11-29; build step 1 (facade prerequisites) in review, step 2 approved.** The A2A server is not built.
+Status: **Decided 2026-11-28 and 2026-11-29; build steps 1 (facade prerequisites) and 2 (front door) in review.** No skill is built, so the A2A server
+cannot yet do any work for a caller.
 Revised after a security review and a clinical safety review (§12), then for the decisions in §11.
 
 **Version 1 uses no language model.** Reports are produced by fixed rules and code.
@@ -67,18 +68,20 @@ claims (signature, `iss`, `aud`, `exp`, pinned algorithm). No data goes to a mod
 - **Environment:** a new `agents/a2a/requirements.txt`, its own venv and container, versions pinned exactly (this
   design depends on 1.3.1 behaviour). The server talks HTTP to the facade, so it never shares a process with torch or
   onnxruntime.
-- **Version header:** 1.0 only. A missing or empty `A2A-Version` means 0.3 and is rejected.
+- **Version header:** exactly `1.0`. A missing or empty `A2A-Version` means 0.3 and is rejected. The library accepts any
+  1.x, so our code makes this check.
 
 ### 3.1 Library defaults we must override (a2a-sdk 1.3.1)
 
 | Default behaviour | Our rule |
 |---|---|
-| An unexpected exception is returned to the caller as `str(e)` and logged. A validation error can contain draft text. | The executor catches everything, sets `FAILED` with a fixed code, never re-raises. The HTTP boundary maps every error to a fixed code. Exception text is not logged. |
+| An unexpected exception is returned to the caller as `str(e)` and logged. A validation error can contain draft text. | The executor catches everything, sets `FAILED` with a fixed code, never re-raises. The HTTP boundary maps every error to a fixed code. Exception text is not logged. Error responses are rebuilt from the code alone by overriding two private methods of the library's dispatcher. |
 | A new message with the `taskId` of an unfinished task runs the executor again. | The gate rejects any `SendMessage` that has a `taskId`. |
 | No `messageId` deduplication: a resend makes a second task and second run. | The gate reserves a unique (owner, `messageId`) row with a content hash, atomically, before the library runs. |
 | Unknown JSON fields are dropped; no body limit found; the store is queried before the executor runs. | Body cap in middleware; strict schema on the raw JSON and the grant check in the gate. |
 | A push configuration inside `SendMessage` is accepted and ignored, or stored if a push store exists. No URL screening. | The gate rejects any request that carries one. No push store is configured. |
-| All headers, including `Authorization`, are placed in the call context, which is logged at DEBUG, as are request bodies and tasks. | Custom context builder that keeps only A2A headers; `a2a` loggers pinned at WARNING or higher. |
+| All headers, including `Authorization`, are placed in the call context, which is logged at DEBUG, as are request bodies and tasks. | Custom context builder that keeps only the `A2A-Version` header. Raising log levels to WARNING is **not enough**: the library logs exceptions, with their text, at ERROR. The `a2a`, `sqlalchemy`, database driver and SSE loggers are switched off; error records from `uvicorn.error` and `asyncio` lose their text and traceback. |
+| Parameters are also accepted under protobuf field names (`task_id`, `message_id`, `task_push_notification_config`), so blocking only `taskId` can be bypassed. | The gate allows only the exact camelCase names, at every level. |
 | `DatabaseTaskStore` through the unversioned adapter ignores the expected version: last writer wins. | Use `VersionedDatabaseTaskStore` (compare-and-swap). |
 | `UnauthenticatedUser.user_name` is `''`, one shared owner bucket. | Middleware rejects unauthenticated requests and the owner resolver raises on an empty or unverified owner. |
 
@@ -210,8 +213,8 @@ One **release worker** inside the A2A server is the only writer of a report task
 ### 5.2 A2A server to facade
 
 - **One facade token per task, for one patient:** `patient/Observation.read` plus a `patient` claim, ≤ 15 min, with
-  claims identifying the task and the calling client (so the facade audit can be joined to the A2A audit). Never
-  logged.
+  claims identifying the task and the calling client. `sub` is `a2a-task:<task id>`: the facade audit already records
+  `sub` and the client id, so it joins to the A2A audit without a facade change. Never logged.
 - **Separate token issuer (decided).** A service that holds the signing key **and its own list of which patients the
   A2A server may request**; moving the key alone would gain nothing. The facade verifies the issuer's public keys and
   accepts patient tokens only from the A2A server's client id (a new check: `authenticate` has no client allow-list).
@@ -288,7 +291,7 @@ time to a named field of a retrieved resource, and a fresh privacy decision.
 | Tampering | wrong number or unit | code computes and renders values | rendered values equal the snapshot, in mg/dL |
 | Repudiation | "I never requested that" | audit with client, task, skill, pseudonym, outcome | one entry per operation, decision, release, expiry |
 | Information disclosure | another caller's task | owner-scoped store, same not-found | A cannot get, list, cancel, subscribe to or dedup into B's task |
-| Information disclosure | draft in an error or log | catch-all, fixed codes, log levels | force an error holding a marker; marker appears nowhere |
+| Information disclosure | draft in an error or log | catch-all, fixed codes, silenced loggers | force an error holding a marker; marker appears nowhere |
 | Information disclosure | caller token in logs | header filter | token absent from DEBUG-level capture |
 | Information disclosure | patient enumeration | gate first, same answer | unknown and ungranted look alike |
 | SSRF | webhook URL to an internal address | push refused in the gate | inline and explicit configs refused, no outbound request |
