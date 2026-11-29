@@ -234,10 +234,11 @@ def test_task_operations_are_strict_too(server, method, params):
     (b'{"jsonrpc":"1.0","id":1,"method":"ListTasks","params":{}}', -32600),
     (b'{"jsonrpc":"2.0","id":1,"method":"ListTasks","params":{},"extra":1}', -32600),
     (b'{"jsonrpc":"2.0","id":1,"method":"message/send","params":{}}', -32601),
-    (b"[" * 5000 + b"]" * 5000, -32700),
+    # Python releases differ in how deep they parse: refused as unparsable, or as an array instead of a request.
+    (b"[" * 5000 + b"]" * 5000, (-32700, -32600)),
 ], ids=["syntax", "duplicate-key", "nan", "batch", "version", "extra", "method", "deep"])
 def test_malformed_envelopes(server, body, code):
-    assert error(server.post(body))["code"] == code
+    assert error(server.post(body))["code"] in (code if isinstance(code, tuple) else (code,))
 
 
 @pytest.mark.parametrize("method,params", [
