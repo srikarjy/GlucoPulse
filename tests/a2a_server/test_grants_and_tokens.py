@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from agents.a2a.facade_token import FacadeTokenClient, FacadeTokenError
 from agents.a2a.grants import Grants, build_grants
-from agents.token_issuer.app import IssuerConfig, build_app
+from agents.a2a.app import config_from_env
+from agents.token_issuer.app import IssuerConfig, build_app, read_key
 from serving.healthcare.audit import verify_chain
 from serving.healthcare.deid import pseudonymize
 
@@ -149,6 +150,35 @@ def test_the_caller_cannot_choose_scope_or_send_junk(issuer, body):
     url, _ = issuer
     r = httpx.post(url + "/token", json=body, headers={"Authorization": f"Bearer {CLIENT_SECRET}"})
     assert r.status_code == 400 and "access_token" not in r.text
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660])
+def test_the_issuer_refuses_a_key_others_can_read(tmp_path, key_pem, mode):
+    path = tmp_path / "issuer.pem"
+    path.write_text(key_pem)
+    path.chmod(mode)
+    with pytest.raises(RuntimeError, match="chmod 600"):
+        read_key(str(path))
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o400])
+def test_the_issuer_reads_a_private_key_file(tmp_path, key_pem, mode):
+    path = tmp_path / "issuer.pem"
+    path.write_text(key_pem)
+    path.chmod(mode)
+    assert read_key(str(path)) == key_pem
+
+
+def test_the_a2a_server_refuses_to_hold_the_pseudonym_key(monkeypatch):
+    env = {"GLUCOPULSE_A2A_AUTH_MODE": "dev", "GLUCOPULSE_A2A_DEV_SECRET": "d" * 32,
+           "GLUCOPULSE_A2A_GRANTS": "grants.json", "GLUCOPULSE_A2A_DB_URL": "sqlite+aiosqlite:///x.db"}
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("GLUCOPULSE_PSEUDONYM_KEY", raising=False)
+    assert config_from_env().grants_path == "grants.json"
+    monkeypatch.setenv("GLUCOPULSE_PSEUDONYM_KEY", "k" * 32)
+    with pytest.raises(RuntimeError, match="GLUCOPULSE_PSEUDONYM_KEY"):
+        config_from_env()
 
 
 @pytest.mark.parametrize("bad", [{"client_secret": "short"}, {"ttl": 3600}])

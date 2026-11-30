@@ -15,13 +15,25 @@ python3.12 -m venv .venv-a2a
 The same tests run against Postgres with `A2A_TEST_PG_URL=postgresql+asyncpg://...`. **Use a throwaway database:**
 the tests drop the A2A tables.
 
+## Keep these apart
+
+The signing key can name any patient. These steps keep a taken-over A2A server away from it:
+
+- Run the token issuer as its **own OS user or container**. File permissions mean nothing between processes of one
+  user.
+- Keep the key **outside the repository**, mode 0600 (`umask 077`). The issuer refuses to start if others can read it.
+- Give each service its **own audit directory**. The facade's audit holds patient pseudonyms.
+- The grant builder alone needs `GLUCOPULSE_PSEUDONYM_KEY`. Pass it on that command; do not export it. The A2A server
+  refuses to start while it is set.
+- Set `GLUCOPULSE_ONLY_PATIENTS` on the facade that serves the A2A server (below). With it, even a stolen key reaches
+  only the listed patients.
+
 ## Grants
 
 An administrator builds the grant file from the synthetic registry (docs/FHIR.md). Only `synth-` patients can appear.
 
 ```bash
-export GLUCOPULSE_PSEUDONYM_KEY=...   # needed here only, not by the server or the issuer
-.venv-a2a/bin/python -m agents.a2a.grants --registry <dir>/registry.json --client hospital-agent \
+GLUCOPULSE_PSEUDONYM_KEY=... .venv-a2a/bin/python -m agents.a2a.grants --registry <dir>/registry.json --client hospital-agent \
     --patients synth-001 --skills forecast --out grants.json --issuer-out issuer-patients.json
 ```
 
@@ -54,8 +66,9 @@ band. Init scripts run only on a new database volume, so apply the file by hand 
 A separate process that holds the signing key and its own patient list.
 
 ```bash
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem   # keep out of git
-GLUCOPULSE_ISSUER_URL=http://127.0.0.1:8781 GLUCOPULSE_ISSUER_KEY_FILE=issuer.pem \
+# as the issuer's own user
+(umask 077; openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /srv/glucopulse-issuer/issuer.pem)
+GLUCOPULSE_ISSUER_URL=http://127.0.0.1:8781 GLUCOPULSE_ISSUER_KEY_FILE=/srv/glucopulse-issuer/issuer.pem \
 GLUCOPULSE_ISSUER_CLIENT_SECRET=<32+ characters, shared with the A2A server only> \
 GLUCOPULSE_ISSUER_PATIENTS=issuer-patients.json .venv-a2a/bin/python -m agents.token_issuer.app
 ```
@@ -67,7 +80,11 @@ GLUCOPULSE_AUTH_MODE=jwks
 GLUCOPULSE_ISSUER=http://127.0.0.1:8781
 GLUCOPULSE_JWKS_URL=http://127.0.0.1:8781/jwks.json
 GLUCOPULSE_PATIENT_TOKEN_CLIENTS=glucopulse-a2a
+GLUCOPULSE_ONLY_PATIENTS=/etc/glucopulse/facade-patients.json
 ```
+
+The last file has the same form as `issuer-patients.json`: start from a copy. It must list synthetic patients only,
+be writable by the administrator alone, and not be writable by the issuer or the A2A server.
 
 That facade then accepts only this issuer, so other facade clients need their own deployment.
 `GLUCOPULSE_ISSUER` is also what the facade publishes as its SMART issuer.
@@ -84,6 +101,11 @@ audit cannot be written.
 - If the database cannot take a task's final state, the task stays `WORKING` and holds an open-task slot until it is
   canceled or the server restarts.
 - A resent message returns the task as it is at that moment, even if the caller asked to wait or to stream.
+- The provider's keys are trusted for 5 minutes. If the provider is unreachable when they expire, nobody can log in.
+  While a fetch is running, tokens whose key is not cached get 401; a retry works once it ends. A new key can take 30
+  seconds to be picked up.
+- The facade's own key lookup (jwks mode) still waits up to 30 seconds on a slow provider and queues requests behind
+  it.
 - Rate-limited requests (HTTP 429) get no audit row, so a flood cannot fill the disk through them.
 - Removing a grant stops new requests. Results already produced stay readable by the caller that owns the task.
 - The issuer cannot check the task id or caller name the A2A server sends it; it enforces only its patient list.

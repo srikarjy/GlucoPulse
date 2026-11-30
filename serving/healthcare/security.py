@@ -23,6 +23,7 @@ exceeds GLUCOPULSE_MAX_TOKEN_TTL (default 900s) are rejected.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from typing import Optional
@@ -128,6 +129,18 @@ def _decode(token: str) -> dict:
                         headers={"WWW-Authenticate": "Bearer"})
 
 
+def _listed_patients(path: str) -> frozenset[str]:
+    """{"patients": [...]} from an admin-owned file. Anything else lists nobody."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            patients = json.load(f)["patients"]
+        if isinstance(patients, list) and all(isinstance(p, str) for p in patients):
+            return frozenset(patients)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return frozenset()
+
+
 def authenticate(authorization: Optional[str] = Header(default=None)) -> Principal:
     """FastAPI dependency. Raises 401 for anything wrong with the token."""
     if not authorization or not authorization.lower().startswith("bearer "):
@@ -154,6 +167,15 @@ def authenticate(authorization: Optional[str] = Header(default=None)) -> Princip
     allowed = os.getenv("GLUCOPULSE_PATIENT_TOKEN_CLIENTS")
     if allowed is not None and ("patient" in claims or any(s.startswith("patient/") for s in scopes)):
         if client_id not in {c.strip() for c in allowed.split(",") if c.strip()}:
+            raise HTTPException(status_code=401, detail="Invalid or expired token.",
+                                headers={"WWW-Authenticate": "Bearer"})
+    # Optional: a deployment limited to listed patients, such as the synthetic ones the A2A server may see. Only a
+    # token confined to one of them is admitted, so even a stolen issuer key reaches nobody else.
+    only = os.getenv("GLUCOPULSE_ONLY_PATIENTS")
+    if only is not None:
+        patient = claims.get("patient")
+        if not (scopes and all(s.startswith("patient/") for s in scopes)
+                and isinstance(patient, str) and patient in _listed_patients(only)):
             raise HTTPException(status_code=401, detail="Invalid or expired token.",
                                 headers={"WWW-Authenticate": "Bearer"})
     return Principal(

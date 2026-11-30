@@ -7,10 +7,14 @@ Modes (GLUCOPULSE_A2A_AUTH_MODE, which has no default):
   dev   HS256 shared secret for local work and tests. The server refuses to bind anything but localhost.
 
 Both modes require a client id (azp or client_id) and a token lifetime of at most 15 minutes.
+
+The provider's keys are cached by KeyCache. Anyone can send a token naming an unknown key, so that must never make
+other callers wait for the provider.
 """
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -20,6 +24,9 @@ import jwt
 MAX_TTL = 900
 DEV_ISSUER = "glucopulse-a2a-dev"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+KEY_LIFETIME = 300.0  # seconds a fetched key set is trusted: how long a withdrawn key can still work
+RENEW_BEFORE = 60.0   # renew in the background this long before that
+RETRY_AFTER = 30.0    # pause between fetches, whether the last one worked or not
 
 
 class InvalidToken(Exception):
@@ -69,19 +76,79 @@ def check_bind(settings: Settings, host: str) -> None:
         raise RuntimeError("dev mode only binds to localhost")
 
 
+class KeyCache:
+    """Signing keys by key id. At most one fetch runs at a time and nobody waits for another caller's: while it runs,
+    or during the pause after it, a key that is not cached is simply refused. Expired keys are never used, so a dead
+    provider means no logins once they run out."""
+
+    def __init__(self, fetch: Callable[[], dict], clock: Callable[[], float] = time.monotonic):
+        self._fetch, self._clock = fetch, clock
+        self._keys: tuple[dict, float] = ({}, float("-inf"))  # replaced as a whole: (keys by id, fetched at)
+        self._last_fetch = float("-inf")
+        self._fetching = threading.Lock()
+        self._renewal: Optional[threading.Thread] = None
+
+    def key(self, kid: str):
+        """Blocking only for the caller that starts a fetch."""
+        key, age = self._cached(kid)
+        if key is not None:
+            if age >= KEY_LIFETIME - RENEW_BEFORE and self._start_fetch():
+                self._renewal = threading.Thread(target=self._load, daemon=True)
+                self._renewal.start()
+            return key
+        if self._start_fetch():
+            self._load()
+        key, _ = self._cached(kid)
+        if key is None:
+            raise InvalidToken
+        return key
+
+    def wait_for_renewal(self) -> None:
+        if self._renewal:
+            self._renewal.join()
+
+    def _cached(self, kid: str):
+        keys, fetched = self._keys
+        age = self._clock() - fetched
+        return (keys.get(kid) if age < KEY_LIFETIME else None), age
+
+    def _start_fetch(self) -> bool:
+        """True if this caller now holds the fetch and must call _load."""
+        if not self._fetching.acquire(blocking=False):
+            return False
+        if self._clock() - self._last_fetch < RETRY_AFTER:
+            self._fetching.release()
+            return False
+        return True
+
+    def _load(self) -> None:
+        started = self._clock()
+        try:
+            self._keys = (self._fetch(), started)
+        except Exception:  # noqa: BLE001 - whatever the provider did, the keys we have stay until they expire
+            pass
+        finally:
+            self._last_fetch = self._clock()
+            self._fetching.release()
+
+
 class Verifier:
     def __init__(self, settings: Settings, signing_key: Optional[Callable[[str], object]] = None):
         self.s = settings
         if signing_key is None and settings.mode == "jwks":
-            client = jwt.PyJWKClient(settings.jwks_url, cache_keys=True, timeout=5)
+            client = jwt.PyJWKClient(settings.jwks_url, cache_jwk_set=False, timeout=5)  # KeyCache does the caching
+            keys = KeyCache(lambda: {k.key_id: k.key for k in client.get_signing_keys()})
 
             def signing_key(token):
-                return client.get_signing_key_from_jwt(token).key
+                kid = jwt.get_unverified_header(token).get("kid")
+                if not isinstance(kid, str):
+                    raise InvalidToken
+                return keys.key(kid)
 
         self._signing_key = signing_key
 
     def verify(self, token: str) -> Caller:
-        """Blocking: a JWKS cache miss is an HTTP fetch."""
+        """Blocking for the caller that has to fetch the provider's keys."""
         try:
             if self.s.mode == "jwks":
                 key, algorithms = self._signing_key(token), ["RS256", "ES256"]
