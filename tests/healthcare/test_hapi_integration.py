@@ -35,7 +35,8 @@ def _forecast_set():
     dev = fm.device_resource("v1")
     obs = [fm.forecast_observation(PID, T0, T0 + timedelta(minutes=h), h, 140, 120, 170, dev["id"])
            for h in (30, 60)]
-    return obs, dev, fm.provenance_resource(obs, dev["id"], T0)
+    prov = fm.provenance_resource(obs, dev["id"], T0, inputs=[(T0 - timedelta(minutes=5), 120.0), (T0, 121.0)])
+    return obs, dev, prov
 
 
 def test_patient_valid():
@@ -50,6 +51,18 @@ def test_forecast_resources_valid():
     obs, dev, prov = _forecast_set()
     for r in [*obs, dev, prov]:
         assert errors(r) == [], r["resourceType"]
+
+
+def test_synthetic_marked_resources_valid():
+    obs, dev, prov = _forecast_set()
+    marked = [fm.patient_resource(PID), fm.observation_from_reading(PID, T0, 123.4), *obs, dev, prov]
+    for r in map(fm.mark_test_data, marked):
+        assert errors(r) == [], r["resourceType"]
+
+
+def test_forecast_bundle_valid():
+    obs, dev, prov = _forecast_set()
+    assert errors(fm.bundle([fm.mark_test_data(r) for r in [*obs, dev, prov]])) == []
 
 
 def test_capability_statement_valid():
