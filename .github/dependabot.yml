@@ -19,6 +19,9 @@ updates:
   - package-ecosystem: npm
     directory: /priorauth-ui
     schedule: { interval: weekly }
+    ignore:
+      # eslint-config-next's TypeScript support stops below 6.1; TypeScript 7 broke lint
+      - { dependency-name: typescript, update-types: ["version-update:semver-major"] }
     open-pull-requests-limit: 5
     groups:
       minor-and-patch: { update-types: ["minor", "patch"] }
