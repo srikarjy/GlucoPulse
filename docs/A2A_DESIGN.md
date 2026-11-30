@@ -1,7 +1,7 @@
 # GlucoPulse as an A2A agent: API and security design
 
-Status: **Decided 2026-11-28 and 2026-11-29; build steps 1 (facade prerequisites) and 2 (front door) in review.** No skill is built, so the A2A server
-cannot yet do any work for a caller.
+Status: **Decided 2026-11-28 to 2026-11-30; build steps 1 (facade prerequisites) and 2 (front door) merged on
+2026-11-30.** No skill is built, so the A2A server cannot yet do any work for a caller.
 Revised after a security review and a clinical safety review (§12), then for the decisions in §11.
 
 **Version 1 uses no language model.** Reports are produced by fixed rules and code.
@@ -84,6 +84,11 @@ claims (signature, `iss`, `aud`, `exp`, pinned algorithm). No data goes to a mod
 | Parameters are also accepted under protobuf field names (`task_id`, `message_id`, `task_push_notification_config`), so blocking only `taskId` can be bypassed. | The gate allows only the exact camelCase names, at every level. |
 | `DatabaseTaskStore` through the unversioned adapter ignores the expected version: last writer wins. | Use `VersionedDatabaseTaskStore` (compare-and-swap). |
 | `UnauthenticatedUser.user_name` is `''`, one shared owner bucket. | Middleware rejects unauthenticated requests and the owner resolver raises on an empty or unverified owner. |
+| The library writes some final states itself: `FAILED` after a fault, `CANCELED` on cancel. The executor is not asked first. | The outcome audit sits in the task store's `save()`, which every write passes through (§10). |
+| A new task is saved in the background while the executor is already running. If that save fails, the work goes on and a retry starts a second run. | The executor runs no skill until it can read its task back from the store. |
+| A `CancelledError` raised inside a skill ends the run without any final state. | The executor re-raises it only when its own task is being cancelled; otherwise the task is `FAILED`. |
+
+The audit rule depends on the first two behaviours. An upgrade that changes either can break it without an error.
 
 `contextId` is caller-chosen. Draft and cache keys never use it; they use our task id and owner.
 
@@ -249,6 +254,8 @@ One **release worker** inside the A2A server is the only writer of a report task
 | Review store | drafts, artifact bytes and hash, data snapshot, removed lines, decisions | caller paths cannot read it; the executor may insert; the release worker may read and mark used |
 | Grants and synthetic registry | client → patients, skills; patient → population | admin-only changes, audited |
 
+If the database cannot take a final state, the task stays `WORKING` until it is canceled or the server restarts.
+
 Tasks survive restarts. A task that was mid-run with no stored draft is set `FAILED`, never re-run. A task with a stored
 draft stays `WORKING`.
 
@@ -317,6 +324,12 @@ artifact hash and decision.
   today's approve/reject entries are missing from that sink. The new record uses an allowed outcome plus a decision
   field, needs a migration, and decisions and releases **fail** if the audit write fails.
 - Each service writes its own named chain (the chain head is per process), linked by task id.
+- **Outcomes: audit, then save, then correct** (decided). The `task_finished` row is written before the state is saved.
+  If the save fails, a row with state `unsaved` follows, meaning the row before it never reached the database. A
+  restart that finds the task unfinished adds `interrupted`. **A task's outcome is its last `task_finished` row.**
+  Saving first was rejected: a process stopping between the two steps would leave a result with no record.
+- A result is never saved without its row. A failure or a cancel is still saved if the audit cannot be written.
+- Rate-limited requests (429) get no row, so a flood cannot fill the audit through them.
 
 **Tests first,** with a real `a2a-sdk` client over HTTP, since in-process tests missed the 2026-11-28 review bug.
 
@@ -344,6 +357,7 @@ artifact hash and decision.
 | 2026-11-29 | Approval age limit and review expiry | 24 hours | owner |
 | 2026-11-29 | Retention | 30 days | owner |
 | 2026-11-29 | Rejected report | ends `REJECTED`, although the spec describes that state as the agent declining | owner |
+| 2026-11-29 | Outcome audit order | audit first, then save, plus a correcting row if the save fails | owner |
 
 ## 12. Review record (2026-11-28)
 
