@@ -3,6 +3,7 @@ safety rules, and an end-to-end call with a real MCP client over HTTP."""
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import socket
 import threading
@@ -200,10 +201,14 @@ def test_text_injection_attempt_cannot_reach_output(env):
 def test_audit_is_metadata_only(env):
     s, c, audit = env
     call(c, issue_dev_token(s, subject="person-xyz"), "get_glucose_alert", {"readings": readings(FALL)})
-    text = audit.read_text()
-    rec = json.loads(text.splitlines()[-1])
-    assert rec["tool"] == "get_glucose_alert" and rec["outcome"] == "ok" and rec["n_readings"] == len(FALL)
-    assert "person-xyz" not in text and "130" not in text
+    [line] = audit.read_text().splitlines()
+    rec = json.loads(line)
+    # Every field is pinned, so there is nowhere for a reading or an identity to go. Searching the text for a reading
+    # value instead would also match the random hex of the hash.
+    assert re.fullmatch(r"[0-9a-f]{16}", rec.pop("subject_hmac"))
+    assert datetime.fromisoformat(rec.pop("at")).tzinfo
+    assert rec == {"tool": "get_glucose_alert", "outcome": "ok", "n_readings": len(FALL), "mode": "current"}
+    assert "person-xyz" not in line
 
 
 def test_about_tool_quotes_tested_numbers(env):
