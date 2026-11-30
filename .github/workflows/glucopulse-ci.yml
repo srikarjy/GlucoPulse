@@ -5,9 +5,9 @@ name: glucopulse-ci
 on:
   push:
     branches: [main]
-    paths: ["agents/**", "serving/**", "ehr/**", "sources/**", "model/cgmacros/**", "tests/healthcare/**", "tests/agents/**", "tests/sources/**", "consumer/**", "producer/**", "scripts/export_stream_csv.py", "tests/streaming/**", "requirements-ci.txt", ".github/workflows/glucopulse-ci.yml"]
+    paths: ["agents/**", "serving/**", "ehr/**", "sources/**", "model/cgmacros/**", "tests/healthcare/**", "tests/agents/**", "tests/sources/**", "tests/a2a_server/**", "timescaledb/init/010_a2a.sql", "consumer/**", "producer/**", "scripts/export_stream_csv.py", "scripts/synthetic_patients.py", "tests/streaming/**", "requirements-ci.txt", ".github/workflows/glucopulse-ci.yml"]
   pull_request:
-    paths: ["agents/**", "serving/**", "ehr/**", "sources/**", "model/cgmacros/**", "tests/healthcare/**", "tests/agents/**", "tests/sources/**", "consumer/**", "producer/**", "scripts/export_stream_csv.py", "tests/streaming/**", "requirements-ci.txt", ".github/workflows/glucopulse-ci.yml"]
+    paths: ["agents/**", "serving/**", "ehr/**", "sources/**", "model/cgmacros/**", "tests/healthcare/**", "tests/agents/**", "tests/sources/**", "tests/a2a_server/**", "timescaledb/init/010_a2a.sql", "consumer/**", "producer/**", "scripts/export_stream_csv.py", "scripts/synthetic_patients.py", "tests/streaming/**", "requirements-ci.txt", ".github/workflows/glucopulse-ci.yml"]
 permissions: { contents: read }
 concurrency: { group: "glucopulse-${{ github.ref }}", cancel-in-progress: true }
 
@@ -20,7 +20,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install "ruff>=0.6"
       # Correctness rules only (pyflakes, syntax errors, bugbear).
-      - run: ruff check --select F,E9,B --ignore B008,B905 --target-version py312 agents serving/healthcare ehr sources model/cgmacros tests/healthcare tests/agents tests/sources tests/model_cgmacros consumer tests/streaming
+      - run: ruff check --select F,E9,B --ignore B008,B905 --target-version py312 agents serving/healthcare ehr sources model/cgmacros tests/healthcare tests/agents tests/sources tests/model_cgmacros consumer tests/streaming scripts/synthetic_patients.py tests/a2a_server
 
   healthcare:
     runs-on: ubuntu-latest
@@ -52,3 +52,13 @@ jobs:
       # Streaming alert state + consumer logic (outbox, checkpoints, crash recovery) with in-memory fakes. Tests that
       # need the CGMacros export (data/stream/, not in the repo) skip themselves.
       - run: pytest tests/streaming -q
+
+  a2a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: agents/a2a/requirements*.txt }
+      - run: pip install -r agents/a2a/requirements-dev.txt
+      # Real server on a local port, SQLite task store. A2A_TEST_PG_URL runs the same tests on Postgres.
+      - run: pytest tests/a2a_server -q

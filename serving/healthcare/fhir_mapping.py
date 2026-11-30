@@ -25,6 +25,7 @@ conform to the HL7 CGM IG profiles -- that conformance check is not done.
 from __future__ import annotations
 
 import base64
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
@@ -32,6 +33,7 @@ from typing import Any, Iterable, Optional
 LOINC = "http://loinc.org"
 UCUM = "http://unitsofmeasure.org"
 V3_OBS_VALUE = "http://terminology.hl7.org/CodeSystem/v3-ObservationValue"
+V3_ACT_REASON = "http://terminology.hl7.org/CodeSystem/v3-ActReason"
 OBS_CATEGORY = "http://terminology.hl7.org/CodeSystem/observation-category"
 PSEUDONYM_SYSTEM = "urn:glucopulse:pseudonym"
 MODEL_SYSTEM = "urn:glucopulse:model"
@@ -65,6 +67,17 @@ def iso(ts: datetime) -> str:
 def parse_dt(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def public_url() -> str:
+    return os.getenv("GLUCOPULSE_PUBLIC_URL", "http://localhost:8000").rstrip("/")
+
+
+def mark_test_data(resource: dict) -> dict:
+    """Label a resource about a registered synthetic patient (serving/healthcare/synthetic.py)."""
+    resource.setdefault("meta", {}).setdefault("security", []).append(
+        {"system": V3_ACT_REASON, "code": "HTEST", "display": "test health data"})
+    return resource
 
 
 def _cgm_code() -> dict:
@@ -246,8 +259,11 @@ def forecast_observation(
     }
 
 
-def provenance_resource(targets: Iterable[dict], device_id: str, recorded: datetime) -> dict:
-    return {
+def provenance_resource(targets: Iterable[dict], device_id: str, recorded: datetime,
+                        inputs: Optional[list[tuple[datetime, float]]] = None) -> dict:
+    """`inputs`: the time-ordered readings the targets were computed from. Recorded as a
+    description, since caller-supplied readings have no resource we could point to."""
+    out: dict[str, Any] = {
         "resourceType": "Provenance",
         "id": det_id("prov", *[t["id"] for t in targets]),
         "target": [{"reference": f"Observation/{t['id']}"} for t in targets],
@@ -259,16 +275,22 @@ def provenance_resource(targets: Iterable[dict], device_id: str, recorded: datet
             "who": {"reference": f"Device/{device_id}"},
         }],
     }
+    if inputs:
+        out["entity"] = [{"role": "source", "what": {"display": (
+            f"{len(inputs)} consecutive CGM readings from {iso(inputs[0][0])} to {iso(inputs[-1][0])}")}}]
+    return out
 
 
 def bundle(entries: list[dict], bundle_type: str = "collection", *,
            total: Optional[int] = None, links: Optional[list[dict]] = None) -> dict:
+    # RESTful fullUrls, so relative references ("Device/<id>") resolve between entries.
+    base = public_url() + "/fhir"
     out: dict[str, Any] = {
         "resourceType": "Bundle",
         "id": str(uuid.uuid4()),
         "type": bundle_type,
         "timestamp": iso(datetime.now(timezone.utc)),
-        "entry": [{"fullUrl": f"urn:uuid:{e['id']}", "resource": e} for e in entries],
+        "entry": [{"fullUrl": f"{base}/{e['resourceType']}/{e['id']}", "resource": e} for e in entries],
     }
     if total is not None:
         out["total"] = total

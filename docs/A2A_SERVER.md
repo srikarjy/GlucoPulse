@@ -1,0 +1,98 @@
+# A2A server: running it
+
+Design and reasons: [A2A_DESIGN.md](A2A_DESIGN.md). This is **build step 2, the front door**. It signs callers in,
+checks requests, tracks tasks and audits them. **No skill is implemented**, so a running server offers none and
+refuses every `SendMessage`. `forecast` is step 3, `glucose-report` step 4.
+
+## Setup
+
+```bash
+python3.12 -m venv .venv-a2a
+.venv-a2a/bin/pip install -r agents/a2a/requirements-dev.txt
+.venv-a2a/bin/pytest tests/a2a_server -q
+```
+
+The same tests run against Postgres with `A2A_TEST_PG_URL=postgresql+asyncpg://...`. **Use a throwaway database:**
+the tests drop the A2A tables.
+
+## Grants
+
+An administrator builds the grant file from the synthetic registry (docs/FHIR.md). Only `synth-` patients can appear.
+
+```bash
+export GLUCOPULSE_PSEUDONYM_KEY=...   # needed here only, not by the server or the issuer
+.venv-a2a/bin/python -m agents.a2a.grants --registry <dir>/registry.json --client hospital-agent \
+    --patients synth-001 --skills forecast --out grants.json --issuer-out issuer-patients.json
+```
+
+Keep the two output files writable by the administrator only. Changes to them are not audited yet.
+
+## A2A server
+
+| Variable | Meaning |
+|---|---|
+| `GLUCOPULSE_A2A_AUTH_MODE` | `jwks` or `dev`. No default. `dev` binds to localhost only |
+| `GLUCOPULSE_A2A_PUBLIC_URL` | this server's URL and the token audience (default `http://127.0.0.1:8780`) |
+| `GLUCOPULSE_A2A_ISSUER`, `GLUCOPULSE_A2A_JWKS_URL` | identity provider (`jwks` mode) |
+| `GLUCOPULSE_A2A_TOKEN_URL` | provider's token endpoint, shown in the Agent Card |
+| `GLUCOPULSE_A2A_DEV_SECRET` | at least 32 characters (`dev` mode) |
+| `GLUCOPULSE_A2A_GRANTS` | grant file |
+| `GLUCOPULSE_A2A_DB_URL` | e.g. `postgresql+asyncpg://glucopulse_a2a:<password>@host/glucopulse` |
+| `GLUCOPULSE_A2A_AUDIT_PATH` | default `audit/a2a-audit.jsonl` |
+| `GLUCOPULSE_A2A_HOST`, `GLUCOPULSE_A2A_PORT` | default `127.0.0.1:8780` |
+
+```bash
+.venv-a2a/bin/python -m agents.a2a.app
+.venv-a2a/bin/python -m agents.a2a.auth hospital-agent "forecast:run"     # a token, dev mode only
+```
+
+On Postgres, `timescaledb/init/010_a2a.sql` creates the role `glucopulse_a2a` and its schema; set its password out of
+band. Init scripts run only on a new database volume, so apply the file by hand to an existing one.
+
+## Token issuer
+
+A separate process that holds the signing key and its own patient list.
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem   # keep out of git
+GLUCOPULSE_ISSUER_URL=http://127.0.0.1:8781 GLUCOPULSE_ISSUER_KEY_FILE=issuer.pem \
+GLUCOPULSE_ISSUER_CLIENT_SECRET=<32+ characters, shared with the A2A server only> \
+GLUCOPULSE_ISSUER_PATIENTS=issuer-patients.json .venv-a2a/bin/python -m agents.token_issuer.app
+```
+
+The facade deployment that serves the A2A server then needs:
+
+```
+GLUCOPULSE_AUTH_MODE=jwks
+GLUCOPULSE_ISSUER=http://127.0.0.1:8781
+GLUCOPULSE_JWKS_URL=http://127.0.0.1:8781/jwks.json
+GLUCOPULSE_PATIENT_TOKEN_CLIENTS=glucopulse-a2a
+```
+
+That facade then accepts only this issuer, so other facade clients need their own deployment.
+`GLUCOPULSE_ISSUER` is also what the facade publishes as its SMART issuer.
+
+## Reading the audit
+
+A task's outcome is its **last** `task_finished` row. The row is written before the state is saved. If the save then
+fails, a row with state `unsaved` follows: the row before it never reached the database. A restart that finds the task
+unfinished adds `interrupted`. A result is never saved without its row; a failure or a cancel is still saved if the
+audit cannot be written.
+
+## Limits of this step
+
+- If the database cannot take a task's final state, the task stays `WORKING` and holds an open-task slot until it is
+  canceled or the server restarts.
+- A resent message returns the task as it is at that moment, even if the caller asked to wait or to stream.
+- Rate-limited requests (HTTP 429) get no audit row, so a flood cannot fill the disk through them.
+- Removing a grant stops new requests. Results already produced stay readable by the caller that owns the task.
+- The issuer cannot check the task id or caller name the A2A server sends it; it enforces only its patient list.
+- **One instance only.** At startup, unfinished tasks are marked `FAILED: interrupted`; a second instance would do
+  that to the first one's running tasks.
+- Rate limits and the open-task cap are held in memory and reset on restart.
+- Audit goes to files, one per service. The Postgres audit sink waits for the step 4 migration.
+- Plain HTTP: put TLS in front before anything but localhost.
+- Not in `docker-compose.yml`. No retention job yet.
+- The server does not yet call the issuer; the client for it (`agents/a2a/facade_token.py`) is used from step 3.
+- Logging: the `a2a`, `sqlalchemy`, database driver and SSE loggers are switched off, because they record request
+  content and exception text. Use the audit log and task states to see what happened.
