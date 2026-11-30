@@ -67,14 +67,15 @@ def build_app(config: IssuerConfig) -> Starlette:
     jwk.update(kid=kid, use="sig", alg="RS256")
     audit = AuditLogger(path=config.audit_path, pg_dsn={})  # its own chain, never the facade's table
 
-    async def record(outcome: str, status: int, patient=None, **detail):
+    async def record(outcome: str, status: int, patient=None, client=config.client_id, **detail):
         await asyncio.to_thread(
-            audit.record, actor=config.client_id, client_id=config.client_id, action="issue_token",
+            audit.record, actor=client, client_id=client, action="issue_token",
             resource_type="AccessToken", patient=patient, outcome=outcome, method="POST", path="/token",
             status=status, detail=detail or None)
 
     async def refuse(status: int, error: str, patient=None, **detail):
-        await record("denied", status, patient, **detail)
+        who = {"client": "anonymous"} if status == 401 else {}  # whoever failed to log in is not the A2A server
+        await record("denied", status, patient, **who, **detail)
         return JSONResponse({"error": error}, status)
 
     async def token(request: Request):

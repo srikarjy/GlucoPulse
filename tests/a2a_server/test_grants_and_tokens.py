@@ -133,6 +133,13 @@ def test_nobody_else_can_obtain_a_facade_token(server, issuer, authorization):
     assert r.status_code == 401 and "access_token" not in r.text
 
 
+def test_a_failed_login_is_not_recorded_under_the_a2a_servers_name(issuer):
+    url, audit = issuer
+    httpx.post(url + "/token", json={}, headers={"Authorization": "Bearer wrong"})
+    row = json.loads(audit.read_text().splitlines()[-1])
+    assert (row["outcome"], row["actor"], row["client_id"]) == ("denied", "anonymous", "anonymous")
+
+
 @pytest.mark.parametrize("body", [
     {}, {"patient": PATIENT_A}, {"patient": [PATIENT_A], "task_id": "t", "caller": "c"},
     {"patient": PATIENT_A, "task_id": "t", "caller": "c", "scope": "system/*.*"},

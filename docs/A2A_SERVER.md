@@ -72,8 +72,21 @@ GLUCOPULSE_PATIENT_TOKEN_CLIENTS=glucopulse-a2a
 That facade then accepts only this issuer, so other facade clients need their own deployment.
 `GLUCOPULSE_ISSUER` is also what the facade publishes as its SMART issuer.
 
+## Reading the audit
+
+A task's outcome is its **last** `task_finished` row. The row is written before the state is saved. If the save then
+fails, a row with state `unsaved` follows: the row before it never reached the database. A restart that finds the task
+unfinished adds `interrupted`. A result is never saved without its row; a failure or a cancel is still saved if the
+audit cannot be written.
+
 ## Limits of this step
 
+- If the database cannot take a task's final state, the task stays `WORKING` and holds an open-task slot until it is
+  canceled or the server restarts.
+- A resent message returns the task as it is at that moment, even if the caller asked to wait or to stream.
+- Rate-limited requests (HTTP 429) get no audit row, so a flood cannot fill the disk through them.
+- Removing a grant stops new requests. Results already produced stay readable by the caller that owns the task.
+- The issuer cannot check the task id or caller name the A2A server sends it; it enforces only its patient list.
 - **One instance only.** At startup, unfinished tasks are marked `FAILED: interrupted`; a second instance would do
   that to the first one's running tasks.
 - Rate limits and the open-task cap are held in memory and reset on restart.

@@ -71,6 +71,7 @@ class Server:
         self.auth = Settings(mode="dev", audience=self.url, issuer="glucopulse-a2a-dev", dev_secret=SECRET)
         overrides.setdefault("db_url", PG_URL or f"sqlite+aiosqlite:///{tmp_path / 'tasks.db'}")
         overrides.setdefault("rate_limit", 10_000)  # polling tests; the limit has its own tests
+        self.db_url = overrides["db_url"]
         config = Config(public_url=self.url, auth=self.auth, grants_path=str(grants),
                         audit_path=str(self.audit_path), **overrides)
         self.app = build_app(config, skills=skills.handlers() if skills else {})

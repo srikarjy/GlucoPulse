@@ -1,6 +1,8 @@
 # A2A server (and token issuer) in their own venv / container. Everything pinned: the server overrides private
 # behaviour of a2a-sdk 1.3.1 (docs/A2A_DESIGN.md 3.1), so upgrading it means rereading that code and rerunning
-# tests/a2a_server. Do not install strands-agents[a2a] here: it requires a2a-sdk < 0.4.
+# tests/a2a_server. Two behaviours are also relied on: every terminal write, including the library's own FAILED and
+# CANCELED, goes through the task store's save() (outcomes.py); and a new task is saved in the background, so the
+# executor waits for it (executor.py). If either changes, the audit rule can break without an error. Do not install strands-agents[a2a] here: it requires a2a-sdk < 0.4.
 a2a-sdk[http-server,sql]==1.3.1
 aiologic==0.17.1
 aiomysql==0.3.2

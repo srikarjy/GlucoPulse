@@ -58,7 +58,8 @@ def test_concurrent_resends_run_once(server, skills):
     with ThreadPoolExecutor(10) as pool:
         replies = list(pool.map(lambda _: server.send(message_id="m-1", configuration=NOW), range(10)))
     skills.release.set()
-    ids = {task_id(r) for r in replies if "result" in r.json()}
+    assert all("result" in r.json() for r in replies), [r.json() for r in replies]
+    ids = {task_id(r) for r in replies}
     assert len(ids) == 1, [r.json() for r in replies]
     wait_for_state(server, ids.pop(), "TASK_STATE_COMPLETED")
     assert len(skills.calls) == 1

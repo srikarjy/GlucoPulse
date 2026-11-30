@@ -13,7 +13,6 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from a2a.server.cluster.database_task_store import VersionedDatabaseTaskStore
 from a2a.server.context import ServerCallContext
 from a2a.server.routes import create_agent_card_routes
 from a2a.types.a2a_pb2 import Message, Part, Role, TaskState
@@ -34,6 +33,7 @@ from .dedup import Dedup
 from .executor import SafeExecutor, SkillHandler
 from .grants import Grants
 from .handler import GuardedHandler
+from .outcomes import AuditedTaskStore
 from .web import CallerUser, ContextBuilder, FixedErrorDispatcher, Front, resolve_owner
 
 __all__ = ["Config", "build_app", "check_bind"]
@@ -53,7 +53,7 @@ class Config:
     max_body: int = 16 * 1024
 
 
-async def _recover(store: VersionedDatabaseTaskStore, dedup: Dedup, audit: A2AAudit) -> None:
+async def _recover(store: AuditedTaskStore, dedup: Dedup) -> None:
     """A task left unfinished by a stopped process is failed, never re-run. Drafts awaiting review (build step 4)
     will have to be excluded here."""
     tasks = store.as_task_store
@@ -70,7 +70,6 @@ async def _recover(store: VersionedDatabaseTaskStore, dedup: Dedup, audit: A2AAu
                                              task_id=task_id, context_id=task.context_id,
                                              parts=[Part(text="interrupted")]))
         task.status.timestamp.GetCurrentTime()
-        await audit.record(owner, "task_finished", "error", task_id=task_id, state="interrupted")
         await store.save(task, prev_version=stored.version, context=context)
     for owner, task_id in await dedup.all():  # reserved, but the process stopped before creating the task
         if await store.get(task_id, ServerCallContext(user=CallerUser(owner))) is None:
@@ -82,11 +81,11 @@ def build_app(config: Config, skills: dict[str, SkillHandler]) -> Starlette:
     grants = Grants.load(config.grants_path)
     audit = A2AAudit(config.audit_path)
     engine = create_async_engine(config.db_url)
-    store = VersionedDatabaseTaskStore(engine, owner_resolver=resolve_owner)
+    store = AuditedTaskStore(engine, audit=audit, owner_resolver=resolve_owner)
     dedup = Dedup(engine)
     card = build_card(config.public_url, skills, config.token_url)
     handler = GuardedHandler(
-        agent_executor=SafeExecutor(skills, audit, config.task_timeout), task_store=store, agent_card=card,
+        agent_executor=SafeExecutor(skills, store, config.task_timeout), task_store=store, agent_card=card,
         dedup=dedup, audit=audit, max_open_tasks=config.max_open_tasks)
     dispatcher = FixedErrorDispatcher(handler, context_builder=ContextBuilder())
 
@@ -117,7 +116,7 @@ def build_app(config: Config, skills: dict[str, SkillHandler]) -> Starlette:
         logs.quiet()  # again: the server configures logging after the app is built
         await store.initialize()
         await dedup.initialize()
-        await _recover(store, dedup, audit)
+        await _recover(store, dedup)
         try:
             yield
         finally:

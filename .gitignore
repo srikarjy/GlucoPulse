@@ -26,3 +26,7 @@ logs/
 .codex/
 video/
 data/stream/
+# A2A setup files (docs/A2A_SERVER.md): a private signing key and the patient lists
+*.pem
+grants.json
+issuer-patients.json

@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from google.protobuf.timestamp_pb2 import Timestamp
+
 from .grants import PATIENT_ID, SKILL_SCOPES
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
@@ -111,6 +113,13 @@ def _send(params: Any) -> SkillCall:
     return SkillCall(skill, patient, _int(data["hours"], 1, 72) if "hours" in data else None)
 
 
+def _timestamp(value: str) -> None:
+    try:  # the parser the library uses; refused here so that the refusal is audited
+        Timestamp().FromJsonString(value)
+    except Exception:  # noqa: BLE001 - it raises several types on bad input
+        raise Refused(INVALID_PARAMS) from None
+
+
 def _task_params(method: str, params: Any) -> None:
     if method == "ListTasks":
         p = _object(params, set(), {"contextId", "status", "pageSize", "pageToken", "historyLength",
@@ -122,6 +131,8 @@ def _task_params(method: str, params: Any) -> None:
             _int(p["pageSize"], 1, 100)
         for name in ("pageToken", "statusTimestampAfter"):
             _require(name not in p or (isinstance(p[name], str) and len(p[name]) <= 512))
+        if "statusTimestampAfter" in p:
+            _timestamp(p["statusTimestampAfter"])
         _require("includeArtifacts" not in p or type(p["includeArtifacts"]) is bool)
     else:
         p = _object(params, {"id"}, {"historyLength"} if method == "GetTask" else set())
