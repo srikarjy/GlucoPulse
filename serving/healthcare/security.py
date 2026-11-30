@@ -148,9 +148,17 @@ def authenticate(authorization: Optional[str] = Header(default=None)) -> Princip
                             headers={"WWW-Authenticate": "Bearer"})
     scope = claims.get("scope", "")
     scopes = frozenset(scope.split() if isinstance(scope, str) else scope)
+    client_id = claims.get("azp") or claims.get("client_id")
+    # Optional: which clients may present a token in a patient context at all. Set it on a deployment that serves
+    # the A2A server (docs/A2A_SERVER.md); unset leaves every client as before, set-but-empty admits none.
+    allowed = os.getenv("GLUCOPULSE_PATIENT_TOKEN_CLIENTS")
+    if allowed is not None and ("patient" in claims or any(s.startswith("patient/") for s in scopes)):
+        if client_id not in {c.strip() for c in allowed.split(",") if c.strip()}:
+            raise HTTPException(status_code=401, detail="Invalid or expired token.",
+                                headers={"WWW-Authenticate": "Bearer"})
     return Principal(
         sub=str(claims["sub"]),
-        client_id=claims.get("azp") or claims.get("client_id"),
+        client_id=client_id,
         scopes=scopes,
         patient=claims.get("patient"),
         claims=claims,

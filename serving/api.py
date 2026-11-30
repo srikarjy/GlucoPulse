@@ -495,8 +495,13 @@ def _install_healthcare() -> None:
         from serving.healthcare.pg_store import PostgresReadingStore
         store = PostgresReadingStore.from_env()
     _healthcare_audit = AuditLogger()
+    synthetic = frozenset()
+    registry = os.getenv("GLUCOPULSE_SYNTHETIC_REGISTRY")
+    if registry:
+        from serving.healthcare.synthetic import load_registry
+        synthetic = frozenset(load_registry(registry))
     fhir_routes.install(app, audit=_healthcare_audit, forecast_fn=fhir_forecast, store=store,
-                        model_version=model_version())
+                        model_version=model_version(), synthetic=synthetic)
 
 
 _install_healthcare()

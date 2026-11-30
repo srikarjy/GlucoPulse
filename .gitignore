@@ -16,6 +16,7 @@ model/artifacts/cgmacros/
 model/artifacts/cgmacros_confirm/
 lightning_logs/
 .venv-chronos/
+.venv-a2a/
 data/bigideas/
 data/hall2018/
 data/shanghai/
@@ -25,3 +26,7 @@ logs/
 .codex/
 video/
 data/stream/
+# A2A setup files (docs/A2A_SERVER.md): a private signing key and the patient lists
+*.pem
+grants.json
+issuer-patients.json
