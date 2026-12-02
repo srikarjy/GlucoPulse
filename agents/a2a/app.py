@@ -140,6 +140,8 @@ def config_from_env() -> Config:
             raise RuntimeError(f"{name} must be set")
         return value
 
+    if "GLUCOPULSE_PSEUDONYM_KEY" in os.environ:  # it would let this process turn raw patient ids into pseudonyms
+        raise RuntimeError("GLUCOPULSE_PSEUDONYM_KEY belongs to the grant builder, not to this server: unset it")
     auth = Settings.from_env()
     return Config(
         public_url=auth.audience, auth=auth, grants_path=need("GLUCOPULSE_A2A_GRANTS"),

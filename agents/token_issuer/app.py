@@ -19,6 +19,7 @@ import hmac
 import json
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -116,6 +117,13 @@ def build_app(config: IssuerConfig) -> Starlette:
     return Starlette(routes=[Route("/token", token, methods=["POST"]), Route("/jwks.json", jwks)])
 
 
+def read_key(path: str) -> str:
+    """The signing key can name any patient, so the file must be readable by this service's user alone."""
+    if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+        raise RuntimeError(f"the key file {path} is open to other users: chmod 600 it")
+    return Path(path).read_text()
+
+
 def main() -> None:  # pragma: no cover
     from urllib.parse import urlsplit
 
@@ -128,7 +136,7 @@ def main() -> None:  # pragma: no cover
         return value
 
     config = IssuerConfig(
-        private_key_pem=Path(need("GLUCOPULSE_ISSUER_KEY_FILE")).read_text(), issuer=need("GLUCOPULSE_ISSUER_URL"),
+        private_key_pem=read_key(need("GLUCOPULSE_ISSUER_KEY_FILE")), issuer=need("GLUCOPULSE_ISSUER_URL"),
         client_secret=need("GLUCOPULSE_ISSUER_CLIENT_SECRET"), patients_path=need("GLUCOPULSE_ISSUER_PATIENTS"),
         audit_path=os.getenv("GLUCOPULSE_ISSUER_AUDIT_PATH", "audit/issuer-audit.jsonl"))
     uvicorn.run(build_app(config), host=os.getenv("GLUCOPULSE_ISSUER_HOST", "127.0.0.1"),

@@ -107,3 +107,54 @@ def test_an_issuer_token_works_for_its_patient_only(tmp_path, monkeypatch):
     assert (row["actor"], row["client_id"]) == ("a2a-task:task-9", "glucopulse-a2a")
     assert forecast_as(client, headers, pid=OTHER).status_code == 403
     assert client.post(f"/fhir/Patient/{PID}/$forecast", headers=shared_secret_token).status_code == 401
+
+
+# ---------------- a deployment limited to listed patients ----------------
+# GLUCOPULSE_ONLY_PATIENTS holds even if the issuer's signing key is stolen: the thief controls every claim.
+
+ONLY = "GLUCOPULSE_ONLY_PATIENTS"
+
+
+def patient_list(tmp_path, monkeypatch, text=None):
+    path = tmp_path / "only.json"
+    path.write_text(json.dumps({"patients": [PID]}) if text is None else text)
+    monkeypatch.setenv(ONLY, str(path))
+    return path
+
+
+def test_a_listed_patients_token_still_works(tmp_path, monkeypatch):
+    patient_list(tmp_path, monkeypatch)
+    client, _ = client_for(tmp_path)
+    assert forecast_as(client, hs("glucopulse-a2a")).status_code == 200
+
+
+@pytest.mark.parametrize("scope,patient", [
+    ("patient/Observation.read", OTHER),                       # a patient who is not listed
+    ("system/Observation.read", None),                         # no patient context at all
+    ("system/*.*", PID),                                       # a listed claim does not excuse a wider scope
+    ("patient/Observation.read system/Observation.read", PID),
+    ("patient/Observation.read", None),
+    ("", PID),
+])
+def test_only_listed_patients_in_a_patient_context_are_admitted(tmp_path, monkeypatch, scope, patient):
+    patient_list(tmp_path, monkeypatch)
+    client, audit = client_for(tmp_path)
+    headers = hs("glucopulse-a2a", scope=scope, patient=patient)
+    assert forecast_as(client, headers, pid=patient or PID).status_code == 401
+    assert audit.read(1)[0]["outcome"] == "denied"
+
+
+@pytest.mark.parametrize("claim", [[PID], {"id": PID}, 7])
+def test_a_malformed_patient_claim_is_refused(tmp_path, monkeypatch, claim):
+    patient_list(tmp_path, monkeypatch)
+    client, _ = client_for(tmp_path)
+    assert forecast_as(client, hs("glucopulse-a2a", patient=claim)).status_code == 401
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"patients": "x"}', '{"patients": [1]}', None])
+def test_an_unreadable_patient_list_admits_nobody(tmp_path, monkeypatch, text):
+    path = patient_list(tmp_path, monkeypatch, text or "")
+    if text is None:
+        monkeypatch.setenv(ONLY, str(path) + ".missing")
+    client, _ = client_for(tmp_path)
+    assert forecast_as(client, hs("glucopulse-a2a")).status_code == 401
