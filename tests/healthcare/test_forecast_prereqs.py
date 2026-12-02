@@ -237,3 +237,24 @@ def test_unknown_ids_cannot_force_a_query_each_time(monkeypatch):
         assert not store.has_patient(f"gp-{i:024d}")
     assert db.queries == 2
     assert store.has_patient(pseudonymize("synth-001")) and db.queries == 2
+
+
+# ---------------- reasons a calling program can act on ----------------
+
+def reason(response):
+    [coding] = response.json()["issue"][0]["details"]["coding"]
+    assert coding["system"] == "urn:glucopulse:tag"
+    return coding["code"]
+
+
+@pytest.mark.parametrize("kwargs,expected", [
+    ({"now": LAST + timedelta(minutes=20)}, "stale-data"),
+    ({"now": LAST - timedelta(minutes=10)}, "stale-data"),
+    ({"store": fhir_routes.InMemoryStore({PID: series(3)}), "now": series(3)[-1][0]}, "incomplete-data"),
+    ({"store": fhir_routes.InMemoryStore({PID: [(t, 900.0) for t, _ in series(12)]})}, "implausible-data"),
+])
+def test_a_refused_forecast_says_why_in_a_code(tmp_path, kwargs, expected):
+    client, _ = client_for(tmp_path, **kwargs)
+    r = run_forecast(client)
+    assert r.status_code == 422 and reason(r) == expected
+    assert r.json()["resourceType"] == "OperationOutcome"

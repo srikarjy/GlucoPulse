@@ -1,8 +1,7 @@
 # A2A server: running it
 
-Design and reasons: [A2A_DESIGN.md](A2A_DESIGN.md). This is **build step 2, the front door**. It signs callers in,
-checks requests, tracks tasks and audits them. **No skill is implemented**, so a running server offers none and
-refuses every `SendMessage`. `forecast` is step 3, `glucose-report` step 4.
+Design and reasons: [A2A_DESIGN.md](A2A_DESIGN.md). The server signs callers in, checks requests, tracks tasks and
+audits them (build step 2). It has one skill, **`forecast`** (step 3). `glucose-report` is step 4 and not built.
 
 ## Setup
 
@@ -61,6 +60,37 @@ Keep the two output files writable by the administrator only. Changes to them ar
 On Postgres, `timescaledb/init/010_a2a.sql` creates the role `glucopulse_a2a` and its schema; set its password out of
 band. Init scripts run only on a new database volume, so apply the file by hand to an existing one.
 
+## Forecast
+
+Set all three on the A2A server, or none. With none it offers no skill and refuses every `SendMessage`.
+
+| Variable | Meaning |
+|---|---|
+| `GLUCOPULSE_A2A_FACADE_URL` | the FHIR facade: https, or http on localhost |
+| `GLUCOPULSE_A2A_TOKEN_ISSUER_URL` | the token issuer: same rule |
+| `GLUCOPULSE_A2A_TOKEN_ISSUER_SECRET` | the secret shared with the issuer, at least 32 characters |
+
+The facade needs a reading store (`PG_HOST` and the database settings), `GLUCOPULSE_SYNTHETIC_REGISTRY`,
+`GLUCOPULSE_PSEUDONYM_KEY` (the one the grants were built with) and the settings under Token issuer. A result that is
+not marked as synthetic test data is not passed on, and the latest reading must be at most 15 minutes old. Make fresh
+readings with `python -m scripts.synthetic_patients --out <dir>` and load them into `cgm_readings`.
+
+The simulated hospital agent asks through the official A2A client:
+
+```bash
+HOSPITAL_AGENT_TOKEN=<token> .venv-a2a/bin/python -m agents.hospital_sim.client gp-<pseudonym>
+```
+
+A failed forecast carries one code:
+
+| Code | Cause |
+|---|---|
+| `unsupported_population` | the patient is not in the model's population; nothing was requested |
+| `stale_data` | the latest reading is older than 15 minutes or dated in the future |
+| `incomplete_data` | too few consecutive readings, readings outside 40 to 400 mg/dL, or none held for the patient |
+| `upstream_unavailable` | the token issuer or facade did not answer, or the issuer refused (its audit says why) |
+| `internal_error` | an answer that should not happen, including a result that fails the checks |
+
 ## Token issuer
 
 A separate process that holds the signing key and its own patient list.
@@ -96,7 +126,7 @@ fails, a row with state `unsaved` follows: the row before it never reached the d
 unfinished adds `interrupted`. A result is never saved without its row; a failure or a cancel is still saved if the
 audit cannot be written.
 
-## Limits of this step
+## Limits
 
 - If the database cannot take a task's final state, the task stays `WORKING` and holds an open-task slot until it is
   canceled or the server restarts.
@@ -115,6 +145,10 @@ audit cannot be written.
 - Audit goes to files, one per service. The Postgres audit sink waits for the step 4 migration.
 - Plain HTTP: put TLS in front before anything but localhost.
 - Not in `docker-compose.yml`. No retention job yet.
-- The server does not yet call the issuer; the client for it (`agents/a2a/facade_token.py`) is used from step 3.
-- Logging: the `a2a`, `sqlalchemy`, database driver and SSE loggers are switched off, because they record request
-  content and exception text. Use the audit log and task states to see what happened.
+- The facade's web access log records request paths, which name the patient pseudonym. Keep that log as private as
+  its audit.
+- The forecast skill trusts the facade for the numbers. It checks labels, patient, status and times, not values.
+- Tried end to end on one machine with synthetic readings and dev-mode caller tokens. Not tried against a real
+  identity provider or over TLS.
+- Logging: the `a2a`, `sqlalchemy`, database driver, HTTP client and SSE loggers are switched off, because they
+  record request content, patient ids and exception text. Use the audit log and task states to see what happened.

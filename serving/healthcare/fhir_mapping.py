@@ -299,11 +299,12 @@ def bundle(entries: list[dict], bundle_type: str = "collection", *,
     return out
 
 
-def operation_outcome(severity: str, code: str, diagnostics: str) -> dict:
-    return {
-        "resourceType": "OperationOutcome",
-        "issue": [{"severity": severity, "code": code, "diagnostics": diagnostics}],
-    }
+def operation_outcome(severity: str, code: str, diagnostics: str, reason: Optional[str] = None) -> dict:
+    """`reason`: a fixed local code, for callers that must not depend on the wording of `diagnostics`."""
+    issue: dict[str, Any] = {"severity": severity, "code": code, "diagnostics": diagnostics}
+    if reason:
+        issue["details"] = {"coding": [{"system": TAG_SYSTEM, "code": reason}]}
+    return {"resourceType": "OperationOutcome", "issue": [issue]}
 
 
 def capability_statement(base_url: str, auth_enabled: bool) -> dict:
