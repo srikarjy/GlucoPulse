@@ -1,7 +1,7 @@
 # GlucoPulse as an A2A agent: API and security design
 
 Status: **Decided 2026-11-28 to 2026-11-30; build steps 1 (facade prerequisites) and 2 (front door) merged on
-2026-11-30.** No skill is built, so the A2A server cannot yet do any work for a caller.
+2026-11-30.** Step 3 (`forecast`) is built; `glucose-report` is not.
 Revised after a security review and a clinical safety review (§12), then for the decisions in §11.
 
 **Version 1 uses no language model.** Reports are produced by fixed rules and code.
@@ -138,6 +138,8 @@ rejected.
   features (`fhir_forecast`). It does not use `/predict`.
 - **Facade changes required first:** `$forecast` lacks both guards `/predict` has: staleness and quantile order
   (p10 ≤ median ≤ p90). Add both.
+- **Refusals carry a reason code:** a refused `$forecast` names `stale-data`, `incomplete-data` or `implausible-data`
+  under the `urn:glucopulse:tag` system in `issue.details.coding`. Callers use that and never read `diagnostics`.
 - **Traceability:** the Bundle must record the input window: `Provenance.entity` (role `source`) or
   `Observation.derivedFrom`. The summary states the time of the last input reading.
 - **Valid references:** today entries use `fullUrl: urn:uuid:<id>` while references say `Observation/<id>` and

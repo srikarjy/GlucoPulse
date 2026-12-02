@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 
-SILENCED = ("a2a", "sse_starlette", "sqlalchemy", "aiosqlite", "asyncpg")
+SILENCED = ("a2a", "sse_starlette", "sqlalchemy", "aiosqlite", "asyncpg",
+            "httpx", "httpcore")  # their lines carry the facade URL, which names the patient
 REDACTED = ("asyncio", "uvicorn.error")  # keep that something failed, drop what it said
 
 

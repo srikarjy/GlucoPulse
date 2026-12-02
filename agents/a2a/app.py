@@ -1,10 +1,11 @@
 """
-The A2A server's front door (design build step 2). Single instance: restart recovery assumes no other process is
+The A2A server: front door and skills. Single instance: restart recovery assumes no other process is
 running tasks against the same database.
 
     python -m agents.a2a.app          # settings from the environment, see docs/A2A_SERVER.md
 
-No skill is implemented yet (build steps 3 and 4), so a server started this way offers none.
+The forecast skill is offered when the facade and token issuer are configured (agents/a2a/forecast.py). The report
+skill is build step 4.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from .auth import Settings, Verifier, check_bind
 from .card import build_card
 from .dedup import Dedup
 from .executor import SafeExecutor, SkillHandler
+from .forecast import skills_from_env
 from .grants import Grants
 from .handler import GuardedHandler
 from .outcomes import AuditedTaskStore
@@ -157,7 +159,8 @@ def main() -> None:  # pragma: no cover
     config = config_from_env()
     host = os.getenv("GLUCOPULSE_A2A_HOST", "127.0.0.1")
     check_bind(config.auth, host)
-    uvicorn.run(build_app(config, skills={}), host=host, port=int(os.getenv("GLUCOPULSE_A2A_PORT", "8780")))
+    skills = skills_from_env(Grants.load(config.grants_path))
+    uvicorn.run(build_app(config, skills=skills), host=host, port=int(os.getenv("GLUCOPULSE_A2A_PORT", "8780")))
 
 
 if __name__ == "__main__":  # pragma: no cover

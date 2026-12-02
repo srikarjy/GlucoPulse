@@ -93,9 +93,9 @@ class InMemoryNoteStore:
 
 class FhirError(Exception):
     def __init__(self, status: int, code: str, message: str, headers: Optional[dict] = None,
-                 severity: str = "error"):
+                 severity: str = "error", reason: Optional[str] = None):
         self.status, self.code, self.message = status, code, message
-        self.headers, self.severity = headers or {}, severity
+        self.headers, self.severity, self.reason = headers or {}, severity, reason
 
 
 def _resp(content: dict, status: int = 200) -> JSONResponse:
@@ -118,7 +118,7 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
     @app.exception_handler(FhirError)
     async def _fhir_error(_: Request, exc: FhirError):
         return JSONResponse(
-            fm.operation_outcome(exc.severity, exc.code, exc.message),
+            fm.operation_outcome(exc.severity, exc.code, exc.message, exc.reason),
             status_code=exc.status, media_type=fm.FHIR_JSON, headers=exc.headers)
 
     @app.middleware("http")
@@ -296,13 +296,13 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
             _log(request, who, "execute", "Observation", pid, "error", 422, x_purpose_of_use)
             raise FhirError(422, "invalid", (
                 f"{len(bad)} reading(s) outside {CGM_MIN:.0f}-{CGM_MAX:.0f} mg/dL "
-                "(sensor reporting range); refusing to forecast from implausible data."))
+                "(sensor reporting range); refusing to forecast from implausible data."), reason="implausible-data")
         run = trailing_contiguous(readings)[-MAX_HISTORY:]
         if len(run) < MIN_HISTORY:
             _log(request, who, "execute", "Observation", pid, "error", 422, x_purpose_of_use)
             raise FhirError(422, "business-rule", (
                 f"Need >= {MIN_HISTORY} consecutive 5-minute readings ending at the latest "
-                f"reading; found {len(run)}. Gaps break the contiguous run."))
+                f"reading; found {len(run)}. Gaps break the contiguous run."), reason="incomplete-data")
 
         issued = clock()
         last_t = run[-1][0]
@@ -312,7 +312,7 @@ def install(app: FastAPI, *, audit: AuditLogger, forecast_fn: ForecastFn,
             problem = (f"is {age} old (limit {STALE_AFTER})" if age > STALE_AFTER
                        else f"is dated {-age} in the future")
             raise FhirError(422, "business-rule",
-                            f"Latest reading {problem}; refusing to forecast from it.")
+                            f"Latest reading {problem}; refusing to forecast from it.", reason="stale-data")
 
         preds = forecast_fn(run)
         for horizon, (median, lower, upper) in preds.items():
