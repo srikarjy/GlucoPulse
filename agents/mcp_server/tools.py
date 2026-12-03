@@ -226,7 +226,11 @@ def _bind(box: ToolBox, name: str):
     a real model sees `self` as a required string argument, guesses a
     value for it, and every call fails server-side with "multiple values
     for argument 'self'" (ScriptedModel-based tests never catch this --
-    they specify exact args and never read the advertised schema)."""
+    they specify exact args and never read the advertised schema).
+
+    Mutating tools also advertise `idempotency_key`: ToolBox.invoke requires
+    it but no tool function takes it, and FastMCP drops arguments the schema
+    doesn't list."""
     fn = TOOLS[name]["fn"]
 
     @functools.wraps(fn)
@@ -234,6 +238,8 @@ def _bind(box: ToolBox, name: str):
         return box.invoke(name, kwargs)
     sig, hints = inspect.signature(fn), typing.get_type_hints(fn)
     params = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in list(sig.parameters.values())[1:]]
+    if TOOLS[name]["mutating"]:
+        params.append(inspect.Parameter("idempotency_key", inspect.Parameter.KEYWORD_ONLY, annotation=str))
     wrapper.__signature__ = sig.replace(parameters=params, return_annotation=hints.get("return", sig.return_annotation))
     wrapper.__annotations__ = {p.name: p.annotation for p in params} | {"return": wrapper.__signature__.return_annotation}
     return wrapper
