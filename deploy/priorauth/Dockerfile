@@ -2,10 +2,13 @@
 FROM python:3.15-slim AS build
 WORKDIR /w
 COPY priorauth/requirements.txt .
-RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt \
+ && /opt/venv/bin/pip uninstall -y pip
 
 FROM python:3.15-slim
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
+# pip is not needed at run time, and the libraries it carries inside itself fail the image scan
+RUN python -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.*/ensurepip \
+ && apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --create-home pa
 COPY --from=build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
